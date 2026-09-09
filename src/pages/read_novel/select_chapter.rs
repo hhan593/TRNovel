@@ -1,8 +1,15 @@
-use ratatui::{text::Line, widgets::ListItem};
+use crossterm::event::{Event, KeyCode, KeyEventKind};
+use ratatui::{
+    layout::{Alignment, Constraint},
+    text::Line,
+    widgets::{Block, Scrollbar},
+};
 use ratatui_kit::prelude::*;
+use tui_tree_widget::{TreeItem, TreeState};
 
-use crate::components::{search_input::SearchInput, select::Select};
+use crate::{components::search_input::SearchInput, novel::VolumeMarker, theme::AppChromeTheme};
 
+/// 章节项：`(标题, 扁平章节索引)`。扁平索引同时是它在章节列表中的位置。
 #[derive(Default, Clone)]
 pub struct ChapterName(pub String, pub usize);
 
@@ -12,17 +19,31 @@ impl From<(String, usize)> for ChapterName {
     }
 }
 
-impl From<ChapterName> for ListItem<'_> {
-    fn from(value: ChapterName) -> Self {
-        ListItem::new(value.0)
-    }
+/// 折叠树节点标识：卷节点用卷索引，章节叶子用扁平章节索引。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TocId {
+    Volume(usize),
+    Chapter(usize),
 }
 
 #[derive(Default, Props)]
 pub struct SelectChapterProps {
+    pub is_editing: bool,
     pub chapters: Vec<ChapterName>,
+    /// 分卷元数据，空表示无分卷（章节平铺在根层级）。
+    pub volumes: Vec<VolumeMarker>,
     pub on_select: Handler<'static, usize>,
     pub default_value: Option<usize>,
+}
+
+/// 定位某个扁平章节索引所属的卷（最后一个 `first_chapter_index <= idx` 的卷）。
+fn locate_volume(idx: usize, volumes: &[VolumeMarker]) -> Option<usize> {
+    volumes
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, v)| v.first_chapter_index <= idx)
+        .map(|(i, _)| i)
 }
 
 #[component]
@@ -31,40 +52,81 @@ pub fn SelectChapter(
     mut hooks: Hooks,
 ) -> impl Into<AnyElement<'static>> {
     let mut filter_text = hooks.use_state(String::default);
-    let is_inputting = hooks.use_state(|| false);
-    let state = hooks.use_state(|| {
-        let mut state = ratatui::widgets::ListState::default();
-        state.select(props.default_value);
-        state
-    });
-    let items = hooks.use_memo(
-        || {
-            if filter_text.read().is_empty() {
-                props.chapters.clone()
-            } else {
-                props
-                    .chapters
-                    .iter()
-                    .filter(|&chapter_name| {
-                        if filter_text.read().starts_with('$') {
-                            let index_str = &filter_text.read()[1..];
-                            if let Ok(index) = index_str.parse::<usize>() {
-                                index == chapter_name.1
-                            } else {
-                                false
-                            }
-                        } else {
-                            chapter_name.0.contains(filter_text.read().as_str())
-                        }
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>()
-            }
+    let theme = hooks.use_component_theme::<AppChromeTheme>();
+
+    // 树状态只持有展开/光标;「定位到当前章节」交给 TreeSelect 的 `default_selection`。
+    let state = hooks.use_state(TreeState::<TocId>::default);
+
+    // 当前章节的树路径(有卷则 `[卷, 章]`,无卷则 `[章]`)。
+    //
+    // **必须传给 TreeSelect**:它内部的 `sync_default_tree_selection` 在 `default_selection`
+    // 变化时 `select()` + 展开祖先卷,而不传时该 prop 默认为**空路径**,会在挂载帧把选中**清空**
+    // (空路径 = 清除选中)。组件树是「父先子后」更新,故此前在 `use_state` 里种下的选中总被子组件抹掉。
+    // 交给它还顺带解决了时序:章节异步加载完成后 `default_value` 由 0 变为真实章号,
+    // 路径随之变化触发重新定位 —— `use_state` 初始化闭包只跑一次,做不到这点。
+    let default_selection: Vec<TocId> = match props.default_value {
+        Some(idx) => match locate_volume(idx, &props.volumes) {
+            Some(vi) => vec![TocId::Volume(vi), TocId::Chapter(idx)],
+            None => vec![TocId::Chapter(idx)],
         },
-        (filter_text.read().clone(), props.chapters.len()),
+        None => vec![],
+    };
+
+    let is_editing = props.is_editing;
+    let is_empty = props.chapters.is_empty();
+
+    // 构建树节点：搜索态塌成扁平过滤列表；否则按卷分组（无卷则平铺）。
+    let items = hooks.use_memo(
+        || build_items(&props.chapters, &props.volumes, &filter_text.read(), &theme),
+        (
+            filter_text.read().clone(),
+            props.chapters.len(),
+            props.volumes.len(),
+        ),
     );
 
     let mut on_select = props.on_select.take();
+
+    hooks.use_event_handler(EventScope::Current, EventPriority::Normal, move |event| {
+        let Event::Key(key) = event else {
+            return EventResult::Ignored;
+        };
+        if key.kind != KeyEventKind::Press || !is_editing {
+            return EventResult::Ignored;
+        }
+        match key.code {
+            KeyCode::Char('h') | KeyCode::Left => {
+                state.write().key_left();
+                EventResult::Consumed
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                state.write().key_down();
+                EventResult::Consumed
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                state.write().key_up();
+                EventResult::Consumed
+            }
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => {
+                let selected = state.read().selected().last().cloned();
+                match selected {
+                    // 选中章节叶子 → 沿用既有「按扁平索引设置当前章节」逻辑
+                    Some(TocId::Chapter(idx)) => on_select(idx),
+                    // 卷节点 → 展开/收起
+                    Some(TocId::Volume(_)) => {
+                        state.write().toggle_selected();
+                    }
+                    None => {}
+                }
+                EventResult::Consumed
+            }
+            _ => EventResult::Ignored,
+        }
+    });
+
+    let border = Block::bordered()
+        .border_style(theme.border)
+        .title_top(Line::from("目录").style(theme.title).centered());
 
     element!(View {
         SearchInput(
@@ -88,28 +150,83 @@ pub fn SelectChapter(
                     (true, "".to_owned())
                 }
             },
-            is_editing: is_inputting,
+            is_editing: is_editing,
         )
-        Select<ChapterName>(
-            top_title: Line::from("目录").centered(),
-            empty_message: if filter_text.read().is_empty() {
-                "暂无章节".to_owned()
-            } else {
-                "无匹配章节".to_owned()
-            },
-            on_select: move |item: ChapterName| {
-                on_select(item.1);
-            },
-            is_editing: !is_inputting.get(),
-            state: state,
-            bottom_title: Line::from(
-                format!(
-                    "{}/{}",
-                    state.read().selected().unwrap_or(0) + 1,
-                    items.len()
-                )
-            ),
-            items: items,
-        )
+        if is_empty {
+            Border(
+                top_title: Some(Line::from("目录").style(theme.title).centered()),
+                border_style: theme.border,
+            ){
+                Center(height: Constraint::Length(5), width: Constraint::Percentage(50)){
+                    Text(
+                        text: if filter_text.read().is_empty() { "暂无章节".to_owned() } else { "无匹配章节".to_owned() },
+                        alignment: Alignment::Center,
+                        style: theme.empty,
+                        wrap: true,
+                    )
+                }
+            }
+        } else {
+            TreeSelect<TocId>(
+                style: theme.text,
+                highlight_style: theme.selected,
+                state: state,
+                default_selection: default_selection,
+                items: items.clone(),
+                scrollbar: Scrollbar::default(),
+                block: border,
+            )
+        }
     })
+}
+
+/// 根据章节、卷与过滤条件构建树节点列表。
+fn build_items(
+    chapters: &[ChapterName],
+    volumes: &[VolumeMarker],
+    filter: &str,
+    theme: &AppChromeTheme,
+) -> Vec<TreeItem<'static, TocId>> {
+    let leaf = |c: &ChapterName| TreeItem::new_leaf(TocId::Chapter(c.1), c.0.clone());
+
+    // 搜索态：塌成扁平过滤列表。
+    if !filter.is_empty() {
+        return chapters
+            .iter()
+            .filter(|c| {
+                if let Some(idx) = filter.strip_prefix('$') {
+                    idx.parse::<usize>().map(|n| n == c.1).unwrap_or(false)
+                } else {
+                    c.0.contains(filter)
+                }
+            })
+            .map(leaf)
+            .collect();
+    }
+
+    // 无分卷：平铺。
+    if volumes.is_empty() {
+        return chapters.iter().map(leaf).collect();
+    }
+
+    // 分卷：卷前的孤立章节置于根层级，其余按卷分组。
+    let len = chapters.len();
+    let mut items = Vec::new();
+    let first_start = volumes[0].first_chapter_index.min(len);
+    items.extend(chapters[..first_start].iter().map(leaf));
+
+    for (vi, v) in volumes.iter().enumerate() {
+        let start = v.first_chapter_index.min(len);
+        let end = volumes
+            .get(vi + 1)
+            .map(|nv| nv.first_chapter_index.min(len))
+            .unwrap_or(len);
+        let children: Vec<_> = chapters[start..end].iter().map(leaf).collect();
+        let title = Line::from(v.title.clone()).style(theme.title);
+        if let Ok(node) = TreeItem::new(TocId::Volume(vi), title, children) {
+            items.push(node);
+        }
+    }
+
+    items
 }

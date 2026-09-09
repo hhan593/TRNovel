@@ -1,7 +1,8 @@
 use crossterm::event::{Event, KeyCode, KeyEventKind};
 use ratatui::layout::Direction;
 use ratatui_kit::{
-    AnyElement, Hooks, State, UseContext, UseEvents, UseState, component, element, prelude::View,
+    AnyElement, EventPriority, EventResult, EventScope, Hooks, State, UseContext, UseEventHandler,
+    UseState, component, element, prelude::View,
 };
 
 mod import_book_source;
@@ -22,22 +23,33 @@ pub fn BookSourceManager(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
             .as_ref()
             .is_some_and(|c| !c.book_sources.is_empty())
     });
-    let is_inputting = hooks.use_state(|| false);
     let mut info_modal_open = hooks.use_state(|| false);
 
-    hooks.use_events(move |event| {
-        if let Event::Key(key) = event
-            && key.kind == KeyEventKind::Press
-        {
-            match key.code {
-                KeyCode::Char('i') | KeyCode::Char('I') => {
-                    info_modal_open.set(!info_modal_open.get());
-                }
-                KeyCode::Tab => {
-                    only_select.set(!only_select.get());
-                }
-                _ => {}
+    hooks.use_event_handler(EventScope::Current, EventPriority::Normal, move |event| {
+        let Event::Key(key) = event else {
+            return EventResult::Ignored;
+        };
+        if key.kind != KeyEventKind::Press {
+            return EventResult::Ignored;
+        }
+        match key.code {
+            KeyCode::Char('i') | KeyCode::Char('I') => {
+                info_modal_open.set(!info_modal_open.get());
+                EventResult::Consumed
             }
+            KeyCode::Tab => {
+                only_select.set(!only_select.get());
+                EventResult::Consumed
+            }
+            // 反爬:开/关「浏览器辅助验证」总是允许(读 flag 翻转并持久化)。
+            // 用 W(Web 浏览器)而非 B:B 是 shell 级后退键(`layout.rs`),同层里页面 Normal
+            // 会先于 shell 的 Low 跑并 Consumed,占用 B 会让本页**彻底无法后退**。
+            KeyCode::Char('w') | KeyCode::Char('W') => {
+                let on = crate::browser_assist::always_allowed();
+                let _ = crate::browser_assist::set_always_allowed(!on);
+                EventResult::Consumed
+            }
+            _ => EventResult::Ignored,
         }
     });
 
@@ -52,8 +64,10 @@ pub fn BookSourceManager(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                 key_shortcut_info: vec![
                     ("切换导入书源模式", "Tab"),
                     ("删除书源", "D"),
+                    ("书源登录(需登录的源)", "L"),
                     ("上下移动", "J / K / ↑ / ↓"),
                     ("选择书源", "Enter"),
+                    ("浏览器辅助验证 开/关", "W"),
                 ],
                 open: info_modal_open.get(),
             )
@@ -64,7 +78,6 @@ pub fn BookSourceManager(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         ){
             ImportBookSource(
                 is_editing: !info_modal_open.get(),
-                is_inputting: is_inputting,
             )
             SelectBookSource(
                 is_editing: false,
@@ -76,6 +89,7 @@ pub fn BookSourceManager(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                     ("选择/取消条目", "空格"),
                     ("确认导入/选择", "Enter"),
                     ("上下移动", "J / K / ↑ / ↓"),
+                    ("浏览器辅助验证 开/关", "W"),
                 ],
                 open: info_modal_open.get(),
             )

@@ -1,4 +1,4 @@
-use crate::hooks::{UseScrollbar, UseThemeConfig};
+use crate::{hooks::UseScrollbar, theme::AppChromeTheme};
 use crossterm::event::{Event, KeyCode, KeyEventKind};
 use ratatui::{
     layout::{Alignment, Constraint},
@@ -19,6 +19,8 @@ where
     pub bottom_title: Option<Line<'static>>,
     pub is_editing: bool,
     pub empty_message: String,
+    pub default_value: Option<usize>,
+    pub highlight_symbol: Option<&'static str>,
 }
 
 impl<T> Default for SelectProps<T>
@@ -34,6 +36,8 @@ where
             bottom_title: None,
             is_editing: false,
             empty_message: "暂无数据".to_string(),
+            default_value: None,
+            highlight_symbol: None,
         }
     }
 }
@@ -46,39 +50,54 @@ where
     let state = hooks.use_state(ListState::default);
     let state = props.state.unwrap_or(state);
 
-    let theme = hooks.use_theme_config();
+    hooks.use_effect(
+        || {
+            state.write().select(props.default_value);
+        },
+        props.default_value,
+    );
+
+    let theme = hooks.use_component_theme::<AppChromeTheme>();
     let is_empty = props.items.is_empty();
 
-    let list = List::new(props.items.clone())
-        .style(theme.basic.text)
+    let mut list = List::new(props.items.clone())
+        .style(theme.text)
         .highlight_style(theme.selected);
+
+    if let Some(highlight_symbol) = props.highlight_symbol {
+        list = list.highlight_symbol(highlight_symbol);
+    }
 
     let mut on_select = props.on_select.take();
 
     hooks.use_scrollbar(list.len(), state.read().selected());
 
-    hooks.use_events({
+    hooks.use_event_handler(EventScope::Current, EventPriority::Normal, {
         let items = props.items.clone();
         let is_editing = props.is_editing;
         move |event| {
-            if let Event::Key(key) = event
-                && key.kind == KeyEventKind::Press
-                && is_editing
-            {
-                match key.code {
-                    KeyCode::Char('j') | KeyCode::Down => {
-                        state.write().select_next();
-                    }
-                    KeyCode::Char('k') | KeyCode::Up => {
-                        state.write().select_previous();
-                    }
-                    KeyCode::Enter => {
-                        if let Some(index) = state.read().selected() {
-                            on_select(items[index].clone());
-                        }
-                    }
-                    _ => {}
+            let Event::Key(key) = event else {
+                return EventResult::Ignored;
+            };
+            if key.kind != KeyEventKind::Press || !is_editing {
+                return EventResult::Ignored;
+            }
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down => {
+                    state.write().select_next();
+                    EventResult::Consumed
                 }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    state.write().select_previous();
+                    EventResult::Consumed
+                }
+                KeyCode::Enter => {
+                    if let Some(index) = state.read().selected() {
+                        on_select(items[index].clone());
+                    }
+                    EventResult::Consumed
+                }
+                _ => EventResult::Ignored,
             }
         }
     });
@@ -88,7 +107,7 @@ where
             Border(
                 top_title: props.top_title.clone(),
                 bottom_title: props.bottom_title.clone(),
-                border_style: theme.basic.border,
+                border_style: theme.border,
             ){
                 Center(
                     height:Constraint::Length(5),
@@ -97,7 +116,7 @@ where
                     Text(
                         text: props.empty_message.clone(),
                         alignment: Alignment::Center,
-                        style: theme.colors.warning_color,
+                        style: theme.empty,
                         wrap: true,
                     )
                 }
@@ -106,10 +125,10 @@ where
     }
 
     element!(Border(
-        border_style: theme.basic.border,
+        border_style: theme.border,
         top_title:props.top_title.clone(),
         bottom_title:props.bottom_title.clone()
     ){
-        $(list,state)
+        stateful(list, state)
     })
 }

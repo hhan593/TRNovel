@@ -1,15 +1,13 @@
 use crate::{
-    ThemeConfig,
     book_source::BookSourceCache,
     components::{WarningModal, multi_list_select::MultiListSelect, search_input::SearchInput},
-    hooks::{UseInitState, UseThemeConfig},
-    utils::time_to_string,
+    hooks::UseInitState,
+    theme::AppChromeTheme,
 };
 
 use parse_book_source::BookSource;
 use ratatui::{
     layout::{Constraint, Layout},
-    style::Stylize,
     text::{Line, Span},
     widgets::{Block, Padding, Widget, WidgetRef},
 };
@@ -21,7 +19,7 @@ struct ListItem {
     pub book_source: BookSource,
     pub selected: bool,
     pub height_light: bool,
-    pub theme: ThemeConfig,
+    pub theme: AppChromeTheme,
 }
 
 impl WidgetRef for ListItem {
@@ -44,11 +42,11 @@ impl WidgetRef for ListItem {
         block.render(area, buf);
 
         let text_style = if self.selected {
-            self.theme.basic.text.patch(self.theme.selected)
+            self.theme.text.patch(self.theme.selected)
         } else if self.height_light {
-            self.theme.basic.text.patch(self.theme.highlight)
+            self.theme.text.patch(self.theme.highlight)
         } else {
-            self.theme.basic.text
+            self.theme.text
         };
 
         let [top, bottom] =
@@ -58,23 +56,20 @@ impl WidgetRef for ListItem {
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .areas(bottom);
 
-        Line::from(self.book_source.book_source_name.clone())
+        Line::from(self.book_source.name.clone())
             .style(text_style)
             .centered()
             .render(top, buf);
 
-        Line::from(format!("网址: {}", self.book_source.book_source_url))
-            .style(self.theme.basic.text.patch(text_style))
+        Line::from(format!("网址: {}", self.book_source.url))
+            .style(self.theme.text.patch(text_style))
             .left_aligned()
             .render(bottom_left, buf);
 
-        Line::from(format!(
-            "最后更新: {}",
-            time_to_string(self.book_source.last_update_time).unwrap_or_default()
-        ))
-        .style(self.theme.basic.border_info.patch(text_style))
-        .right_aligned()
-        .render(bottom_right, buf);
+        Line::from(format!("分组: {}", self.book_source.group))
+            .style(self.theme.meta_label.patch(text_style))
+            .right_aligned()
+            .render(bottom_right, buf);
 
         if self.selected {
             Span::from("✔").render(left, buf);
@@ -87,7 +82,6 @@ impl WidgetRef for ListItem {
 #[derive(Default, Props)]
 pub struct ImportBookSourceProps {
     pub is_editing: bool,
-    pub is_inputting: Option<State<bool>>,
 }
 
 #[component]
@@ -97,9 +91,8 @@ pub fn ImportBookSource(
 ) -> impl Into<AnyElement<'static>> {
     let selected = hooks.use_state(HashSet::<usize>::default);
     let mut book_source_url = hooks.use_state(String::new);
-    let is_inputting = hooks.use_state(|| false);
-    let is_inputting = props.is_inputting.unwrap_or(is_inputting);
-    let theme = hooks.use_theme_config();
+    let is_editing = props.is_editing;
+    let theme = hooks.use_component_theme::<AppChromeTheme>();
 
     let book_source_cache = *hooks.use_context::<State<Option<BookSourceCache>>>();
 
@@ -122,7 +115,7 @@ pub fn ImportBookSource(
         SearchInput(
             value: book_source_url.read().clone(),
             placeholder: "按s输入书源地址 (支持 http, https, file)",
-            is_editing: is_inputting,
+            is_editing: is_editing,
             validate:|value:String|{
                 if value.starts_with("http")
                     || value.starts_with("https")
@@ -144,15 +137,11 @@ pub fn ImportBookSource(
         )
         MultiListSelect<BookSource>(
             state: selected,
-            is_editing: !is_inputting.get() && props.is_editing,
+            is_editing: is_editing,
             empty_message: "暂无数据",
             loading: loading.get(),
             top_title: Line::from("选择要导入的书源 (空格选择, 回车确认)").style(
-                if props.is_editing {
-                    theme.highlight.not_dim()
-                } else {
-                    theme.basic.border_title
-                }
+               theme.title
             ).centered(),
             loading_tip:"解析中...".to_string(),
             items: book_source.read().clone().unwrap_or_default(),
@@ -162,7 +151,7 @@ pub fn ImportBookSource(
                     book_source: book_source[ctx.index].clone(),
                     selected: selected.read().contains(&ctx.index),
                     height_light: ctx.is_selected,
-                    theme: theme.clone(),
+                    theme,
                 }.into(),4)
             },
             on_select: move|items:Vec<BookSource>|{
@@ -171,6 +160,10 @@ pub fn ImportBookSource(
                         book_source_cache.add_book_source(item);
                     }
                 }
+                // 导入成功后清空地址框与选中集:否则地址框仍留着上次的 URL/路径(光标在末尾),
+                // 再按 s 输入下一个书源会拼接到旧地址后面变成非法地址,导致连续导入失败。
+                selected.write().clear();
+                book_source_url.set(String::new());
             }
         )
         WarningModal(

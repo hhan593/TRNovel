@@ -1,156 +1,52 @@
-use crate::{TTSConfig, hooks::UseThemeConfig};
-use crossterm::event::{Event, KeyCode, KeyEventKind};
-use ratatui::{
-    layout::{Direction, Flex},
-    style::Stylize,
-    text::Line,
-};
+//! 听书设置面板的条目。三项都是「标签 + 值 + ←/→ 调整」,按键协议全部走
+//! [`AdjustableSettingItem`],这里只提供数据与两个回调。
+
+use crate::{TTSConfig, components::AdjustableSettingItem};
 use ratatui_kit::prelude::*;
 
 #[derive(Props, Default)]
-pub struct SettingItemProps {
+pub struct TTSSettingProps {
     pub is_editing: bool,
-    pub top_title: String,
-    pub bottom_title: String,
-    pub children: Vec<AnyElement<'static>>,
 }
 
 #[component]
-pub fn SettingItem(props: &mut SettingItemProps, hooks: Hooks) -> impl Into<AnyElement<'static>> {
-    let theme = hooks.use_theme_config();
-
-    let mut top_title = Line::from(props.top_title.clone());
-    let mut bottom_title = Line::from(props.bottom_title.clone());
-
-    if props.is_editing {
-        top_title = top_title.not_dim();
-        bottom_title = bottom_title.not_dim();
-    }
-
-    let border_style = if props.is_editing {
-        theme.basic.border.patch(theme.highlight)
-    } else {
-        theme.basic.border
-    };
-
-    element!(Border(
-        top_title: top_title,
-        border_style: border_style,
-        bottom_title: bottom_title,
-        style: if props.is_editing {
-            theme.basic.border.not_dim()
-        } else {
-            theme.basic.border
-        }
-    ) {
-        #(&mut props.children)
-    })
-}
-
-#[component]
-pub fn SpeedSetting(
-    props: &mut SettingItemProps,
-    mut hooks: Hooks,
-) -> impl Into<AnyElement<'static>> {
-    let theme = hooks.use_theme_config();
+pub fn SpeedSetting(props: &TTSSettingProps, hooks: Hooks) -> impl Into<AnyElement<'static>> {
     let tts_config = *hooks.use_context::<State<TTSConfig>>();
-    let is_editing = props.is_editing;
+    let speed = tts_config.read().speed;
 
-    hooks.use_events(move |event| {
-        if let Event::Key(key) = event
-            && key.kind == KeyEventKind::Press
-            && is_editing
-        {
-            match key.code {
-                KeyCode::Left | KeyCode::Char('h') => {
-                    tts_config.write().decrease_speed();
-                }
-                KeyCode::Right | KeyCode::Char('l') => {
-                    tts_config.write().increase_speed();
-                }
-                _ => {}
-            }
-        }
-    });
-
-    element!(SettingItem(
+    element!(AdjustableSettingItem(
         is_editing: props.is_editing,
-    ) {
-        View(flex_direction:Direction::Horizontal,justify_content:Flex::SpaceBetween) {
-            $Line::from("播放速度:").style(theme.basic.text)
-            $Line::from(format!("{}x", tts_config.read().speed)).style(theme.basic.text)
-        }
-    })
+        label: "播放速度:".to_string(),
+        value: format!("{speed}x"),
+        on_decrease: move |_| tts_config.write().decrease_speed(),
+        on_increase: move |_| tts_config.write().increase_speed(),
+    ))
 }
 
 #[component]
-pub fn VolumeSetting(
-    props: &mut SettingItemProps,
-    mut hooks: Hooks,
-) -> impl Into<AnyElement<'static>> {
-    let theme = hooks.use_theme_config();
+pub fn VolumeSetting(props: &TTSSettingProps, hooks: Hooks) -> impl Into<AnyElement<'static>> {
     let tts_config = *hooks.use_context::<State<TTSConfig>>();
-    let is_editing = props.is_editing;
+    let volume = tts_config.read().volume;
 
-    hooks.use_events(move |event| {
-        if let Event::Key(key) = event
-            && key.kind == KeyEventKind::Press
-            && is_editing
-        {
-            match key.code {
-                KeyCode::Left | KeyCode::Char('h') => {
-                    tts_config.write().decrease_volume();
-                }
-                KeyCode::Right | KeyCode::Char('l') => {
-                    tts_config.write().increase_volume();
-                }
-                _ => {}
-            }
-        }
-    });
-
-    element!(SettingItem(
+    element!(AdjustableSettingItem(
         is_editing: props.is_editing,
-    ) {
-        View(flex_direction:Direction::Horizontal,justify_content:Flex::SpaceBetween) {
-            $Line::from("音量:").style(theme.basic.text)
-            $Line::from(format!("{}x", tts_config.read().volume)).style(theme.basic.text)
-        }
-    })
+        label: "音量:".to_string(),
+        value: format!("{volume}x"),
+        on_decrease: move |_| tts_config.write().decrease_volume(),
+        on_increase: move |_| tts_config.write().increase_volume(),
+    ))
 }
 
 #[component]
-pub fn AutoPlaySetting(
-    props: &mut SettingItemProps,
-    mut hooks: Hooks,
-) -> impl Into<AnyElement<'static>> {
-    let theme = hooks.use_theme_config();
+pub fn AutoPlaySetting(props: &TTSSettingProps, hooks: Hooks) -> impl Into<AnyElement<'static>> {
     let tts_config = *hooks.use_context::<State<TTSConfig>>();
-    let is_editing = props.is_editing;
+    let auto_play = tts_config.read().auto_play;
 
-    hooks.use_events(move |event| {
-        if let Event::Key(key) = event
-            && key.kind == KeyEventKind::Press
-            && is_editing
-        {
-            match key.code {
-                KeyCode::Left | KeyCode::Char('h') => {
-                    tts_config.write().auto_play = false;
-                }
-                KeyCode::Right | KeyCode::Char('l') => {
-                    tts_config.write().auto_play = true;
-                }
-                _ => {}
-            }
-        }
-    });
-
-    element!(SettingItem(
+    element!(AdjustableSettingItem(
         is_editing: props.is_editing,
-    ) {
-        View(flex_direction:Direction::Horizontal,justify_content:Flex::SpaceBetween) {
-            $Line::from("自动播放:").style(theme.basic.text)
-            $Line::from(format!("{}", tts_config.read().auto_play)).style(theme.basic.text)
-        }
-    })
+        label: "自动播放:".to_string(),
+        value: auto_play.to_string(),
+        on_decrease: move |_| tts_config.write().auto_play = false,
+        on_increase: move |_| tts_config.write().auto_play = true,
+    ))
 }

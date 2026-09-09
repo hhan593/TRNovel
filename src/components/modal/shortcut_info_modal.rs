@@ -7,11 +7,11 @@ use ratatui::{
     widgets::{Block, Row, Table},
 };
 use ratatui_kit::{
-    AnyElement, Hooks, Props, component, element,
+    AnyElement, Hooks, Props, UseTheme, component, element,
     prelude::{Modal, ScrollView, View},
 };
 
-use crate::hooks::UseThemeConfig;
+use crate::theme::AppChromeTheme;
 
 #[derive(Debug, Clone, Default)]
 pub struct KeyShortcutInfo(pub Vec<(String, String)>);
@@ -69,7 +69,7 @@ pub fn ShortcutInfoModal(
     props: &ShortcutInfoModalProps,
     hooks: Hooks,
 ) -> impl Into<AnyElement<'static>> {
-    let theme = hooks.use_theme_config();
+    let theme = hooks.use_component_theme::<AppChromeTheme>();
     let widths = [Constraint::Fill(1), Constraint::Fill(1)];
 
     let header = Row::new(vec!["描述", "快捷键"]).style(theme.highlight);
@@ -77,17 +77,16 @@ pub fn ShortcutInfoModal(
     let key_table = Table::new(props.key_shortcut_info.rows(), widths)
         .header(header.clone())
         .block(
-            Block::bordered().style(theme.basic.border).not_dim().title(
-                Line::from("当前页")
-                    .centered()
-                    .style(theme.basic.border_title),
-            ),
-        );
+            Block::bordered()
+                .style(theme.border)
+                .not_dim()
+                .title(Line::from("当前页").centered().style(theme.title)),
+        )
+        .style(theme.text);
 
     let global_shortcut_info = KeyShortcutInfo::new(vec![
         ("退出程序", "Q / Ctrl + C"),
         ("后退", "B"),
-        ("后退(不保存记录)", "Backspace"),
         ("前进", "G"),
         ("显示/隐藏快捷键信息", "I"),
     ]);
@@ -95,11 +94,10 @@ pub fn ShortcutInfoModal(
     let global_table = Table::new(global_shortcut_info.rows(), widths)
         .header(header)
         .block(
-            Block::bordered().style(theme.basic.border).not_dim().title(
-                Line::from("全局")
-                    .centered()
-                    .style(theme.basic.border_title),
-            ),
+            Block::bordered()
+                .style(theme.border)
+                .not_dim()
+                .title(Line::from("全局").centered().style(theme.title)),
         );
 
     let global_height = global_shortcut_info.0.len() as u16;
@@ -109,14 +107,18 @@ pub fn ShortcutInfoModal(
         width:Constraint::Percentage(60),
         height:Constraint::Percentage(50),
         open:props.open,
+        // 非阻塞浮层:本组件不自带 close handler,关闭键 i/Esc 由各页面 root 层 handler 处理。
+        // 若用默认 blocks_lower=true 会截断 root 层 → 帮助浮层一开就再也关不掉(全应用键盘卡死)。
+        // 各页已用 `is_editing: !info_modal_open` 门控背景列表,故非阻塞不会引入背景误响应。
+        blocks_lower: false,
         style:Style::new().dim(),
     ){
-        ScrollView(margin:Margin::new(0,1)){
+        ScrollView(margin:Margin::new(1,1)){
             View(height:Constraint::Length(key_height+3)){
-                $key_table
+                widget(key_table)
             }
             View(height:Constraint::Length(global_height+3)){
-                $global_table
+                widget(global_table)
             }
         }
     })

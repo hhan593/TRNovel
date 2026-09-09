@@ -8,12 +8,13 @@
 //! * 异步处理：使用Tokio异步运行时，保证主线程不被阻塞
 //! * 可取消操作：支持中途取消TTS处理任务
 
-use crate::{NovelTTSError, utils::preprocess_text};
-use kokoro_tts::{KokoroTts, Voice};
-use rodio::{
-    buffer::SamplesBuffer,
-    queue::{self, SourcesQueueOutput},
+use crate::{
+    NovelTTSError,
+    queue::{self, TTSQueueInput, TTSQueueOutput},
+    utils::{TextSegment, preprocess_text},
 };
+use kokoro_tts::{KokoroTts, Voice};
+use rodio::buffer::SamplesBuffer;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc::Receiver};
 use tokio_util::sync::CancellationToken;
@@ -21,17 +22,15 @@ use tokio_util::sync::CancellationToken;
 /// TTS章节处理器，负责将文本转换为音频并管理播放队列
 #[derive(Clone)]
 pub struct ChapterTTS {
-    pub texts: Vec<String>,
-    /// 音频缓冲区集合
-    pub segments: Arc<Mutex<Vec<SamplesBuffer>>>,
+    pub texts: Vec<TextSegment>,
     /// 取消令牌，用于取消TTS处理
     pub cancel_token: CancellationToken,
-    // todo 可以使用原子类型优化
     pub active_index: Arc<Mutex<usize>>,
     pub tts: Arc<KokoroTts>,
+    pub queue: Option<Arc<TTSQueueInput<SamplesBuffer>>>,
+    pub generate_index: usize,
 }
 
-// todo 考虑自定义实现queue和Source trait
 impl ChapterTTS {
     /// 创建新的TTS章节处理器
     ///
@@ -42,11 +41,12 @@ impl ChapterTTS {
     /// 返回一个新的ChapterTTS实例
     pub fn new(tts: Arc<KokoroTts>, text: &str) -> Self {
         Self {
-            segments: Arc::new(Mutex::new(Vec::new())),
             cancel_token: CancellationToken::new(),
             active_index: Arc::new(Mutex::new(0)),
             tts,
             texts: preprocess_text(text, 200),
+            queue: None,
+            generate_index: 0,
         }
     }
 
@@ -70,53 +70,56 @@ impl ChapterTTS {
         &mut self,
         voice: Voice,
         on_error: impl Fn(NovelTTSError) + Send + Sync + 'static,
-    ) -> (SourcesQueueOutput, Receiver<usize>) {
-        let (audio_queue_tx, audio_queue_rx) = queue::queue(true);
-        let (position_tx, position_rx) = tokio::sync::mpsc::channel::<usize>(1);
+    ) -> (TTSQueueOutput<SamplesBuffer>, Receiver<Option<usize>>) {
+        let (audio_queue_tx, audio_queue_rx) = queue::queue();
+        self.queue.replace(audio_queue_tx.clone());
+
+        let (position_tx, position_rx) = tokio::sync::mpsc::channel::<Option<usize>>(1);
 
         self.cancel_token = CancellationToken::new();
 
         let cancel_token = self.cancel_token.clone();
-        let chunks = self.segments.clone();
         let tts = self.tts.clone();
         let active_index = self.active_index.clone();
         let texts = self.texts.clone();
+        self.generate_index = *self.active_index.try_lock().unwrap();
 
         tokio::spawn(async move {
-            chunks.lock().await.clear();
             let n = *active_index.lock().await;
-            for (index, chunk_text) in texts.iter().skip(n).enumerate() {
+            let len: usize = texts.len() - n;
+            for (index, TextSegment { text, .. }) in texts.iter().skip(n).enumerate() {
                 tokio::select! {
                     _ = cancel_token.cancelled() => {
                         break;
                     }
-                    res = tts.synth(chunk_text, voice) =>{
+                    res = tts.synth(text, voice) =>{
                         let Ok((data, _)) = res else{
                             on_error(NovelTTSError::from(res.err().unwrap()));
                             continue;
                         };
                         let buffer = SamplesBuffer::new(1, 24000, data);
 
-                        let signal = audio_queue_tx.append_with_signal(buffer.clone());
+                        let mut signal = audio_queue_tx.append_with_signal(buffer.clone());
 
-                        chunks.lock().await.push(buffer);
 
-                        if index == 0 {
-                            let _ = position_tx.send(n).await;
+                        // 如果是最后一个片段，设置队列为完成状态
+                        if index == len-1{
+                            audio_queue_tx.set_is_finished(true);
                         }
 
                         tokio::spawn({
                             let position_tx = position_tx.clone();
                             let active_index = active_index.clone();
                             async move {
-                                loop {
-                                    if signal.recv().is_ok(){
-                                        break;
+                                while let Some(end) = signal.recv().await {
+                                    if !end {
+                                        let _ = position_tx.send(Some(n+index)).await;
+                                        *active_index.lock().await = n+index;
+                                    } else if index == len-1 {
+                                        let _ = position_tx.send(None).await;
                                     }
                                 }
-                                let new_index = n + index + 1;
-                                *active_index.lock().await = new_index;
-                                let _ = position_tx.send(new_index).await;
+
                             }
                         });
                     }
@@ -131,5 +134,23 @@ impl ChapterTTS {
     /// 调用此方法会取消正在进行的TTS处理任务
     pub fn cancel(&self) {
         self.cancel_token.cancel();
+    }
+
+    /// 设置当前处理的章节索引
+    pub fn set_index(&self, index: usize) {
+        if index <= self.texts.len() {
+            let mut active_index = self.active_index.try_lock().unwrap();
+            *active_index = index;
+        }
+    }
+
+    /// 检索指定索引的音频队列输出
+    pub fn retrieve_output(&self, index: usize) -> Option<TTSQueueOutput<SamplesBuffer>> {
+        if index >= self.texts.len() || index < self.generate_index {
+            return None;
+        }
+        self.queue
+            .as_ref()
+            .map(|q| TTSQueueOutput::new(q.clone(), index))
     }
 }

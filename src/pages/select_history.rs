@@ -1,13 +1,14 @@
+use std::path::PathBuf;
+
 use crate::{
-    History, HistoryItem, ThemeConfig,
+    History, HistoryItem,
     components::{ConfirmModal, KeyShortcutInfo, ShortcutInfoModal, list_select::ListSelect},
-    hooks::UseThemeConfig,
     pages::network_novel::book_detail::BookDetailState,
+    theme::AppChromeTheme,
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind};
 use ratatui::{
     layout::{Constraint, Layout},
-    style::Stylize,
     text::{Line, Span, Text},
     widgets::{Block, Padding, Paragraph, Widget, WidgetRef},
 };
@@ -17,7 +18,7 @@ use tui_widget_list::{ListBuildContext, ListState};
 pub struct ListItem {
     pub history: HistoryItem,
     pub selected: bool,
-    pub theme: ThemeConfig,
+    pub theme: AppChromeTheme,
 }
 
 impl Widget for ListItem {
@@ -45,9 +46,9 @@ impl WidgetRef for ListItem {
                 .areas(bottom);
 
         let text_color = if self.selected {
-            self.theme.basic.text.patch(self.theme.selected)
+            self.theme.text.patch(self.theme.selected)
         } else {
-            self.theme.basic.text
+            self.theme.text
         };
 
         match &self.history {
@@ -60,7 +61,7 @@ impl WidgetRef for ListItem {
                 .render(top, buf);
 
                 Span::from("本地小说")
-                    .style(self.theme.basic.border_info.patch(text_color))
+                    .style(self.theme.meta_label.patch(text_color))
                     .render(bottom_left, buf);
 
                 Text::from(format!(
@@ -68,7 +69,7 @@ impl WidgetRef for ListItem {
                     item.percent,
                     item.last_read_at.format("%Y-%m-%d %H:%M:%S")
                 ))
-                .style(self.theme.basic.border_info.patch(text_color))
+                .style(self.theme.meta_label.patch(text_color))
                 .right_aligned()
                 .render(bottom_right, buf);
             }
@@ -81,7 +82,7 @@ impl WidgetRef for ListItem {
                 .render(top, buf);
 
                 Span::from(format!("书源：{}", item.book_source))
-                    .style(self.theme.basic.border_info.patch(text_color))
+                    .style(self.theme.meta_label.patch(text_color))
                     .render(bottom_left, buf);
 
                 Text::from(format!(
@@ -89,7 +90,7 @@ impl WidgetRef for ListItem {
                     item.percent,
                     item.last_read_at.format("%Y-%m-%d %H:%M:%S")
                 ))
-                .style(self.theme.basic.border_info.patch(text_color))
+                .style(self.theme.meta_label.patch(text_color))
                 .right_aligned()
                 .render(bottom_right, buf);
             }
@@ -99,7 +100,7 @@ impl WidgetRef for ListItem {
 
 #[component]
 pub fn SelectHistory(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
-    let theme = hooks.use_theme_config();
+    let theme = hooks.use_component_theme::<AppChromeTheme>();
     let history = hooks.use_context::<State<Option<History>>>();
 
     let mut navigate = hooks.use_navigate();
@@ -123,23 +124,27 @@ pub fn SelectHistory(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         .map(|h| h.histories.clone())
         .unwrap_or_default();
 
-    hooks.use_events(move |event| {
-        if let Event::Key(key) = event
-            && key.kind == KeyEventKind::Press
-        {
-            match key.code {
-                KeyCode::Char('i') | KeyCode::Char('I') => {
-                    info_modal_open.set(!info_modal_open.get());
-                }
-                KeyCode::Char('d') | KeyCode::Char('D') => {
-                    if state.read().selected.is_some() && !delete_modal_open.get() {
-                        delete_modal_open.set(true);
-                    } else {
-                        delete_modal_open.set(false);
-                    }
-                }
-                _ => {}
+    hooks.use_event_handler(EventScope::Current, EventPriority::Normal, move |event| {
+        let Event::Key(key) = event else {
+            return EventResult::Ignored;
+        };
+        if key.kind != KeyEventKind::Press {
+            return EventResult::Ignored;
+        }
+        match key.code {
+            KeyCode::Char('i') | KeyCode::Char('I') => {
+                info_modal_open.set(!info_modal_open.get());
+                EventResult::Consumed
             }
+            KeyCode::Char('d') | KeyCode::Char('D') => {
+                // 仅负责「打开」删除确认;关闭交给 ConfirmModal 自身(n/N/Esc)。原 else 分支
+                // (delete_modal 已开时再按 d 置 false)不可达——ConfirmModal 开时其独占层已截断本 root handler。
+                if state.read().selected.is_some() {
+                    delete_modal_open.set(true);
+                }
+                EventResult::Consumed
+            }
+            _ => EventResult::Ignored,
         }
     });
 
@@ -148,23 +153,22 @@ pub fn SelectHistory(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
             state: state,
             is_editing: !delete_modal_open.get() && !info_modal_open.get(),
             items: histories.clone(),
-            top_title: Line::from("历史记录").centered().style(theme.basic.border_title),
+            top_title: Line::from("历史记录").centered().style(theme.title),
             bottom_title: Line::from(
                 format!(
                     "{}/{} 条",
                     state.read().selected.unwrap_or(0)+1,
                     histories.len())
                 )
-                .style(theme.basic.border_info.not_dim()),
+                .style(theme.meta_label.not_dim()),
             render_item: {
-                let theme=theme.clone();
                 move |context:&ListBuildContext| {
                     let (_, item) = &histories[context.index];
                     (
                         ListItem {
                             history: item.clone(),
                             selected: context.is_selected,
-                            theme: theme.clone(),
+                            theme,
                         }.into(),
                         5,
                     )
@@ -176,7 +180,7 @@ pub fn SelectHistory(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                     HistoryItem::Local(_) => {
                         navigate.push_with_state(
                             "/local-novel",
-                            path,
+                            PathBuf::from(path),
                         );
                     }
                     HistoryItem::Network(_) => {
@@ -189,7 +193,7 @@ pub fn SelectHistory(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
             },
         )
         ConfirmModal(
-            title: Line::from("警告").centered().style(theme.basic.border_title),
+            title: "警告",
             content: "确认删除该历史记录吗？",
             open: delete_modal_open.get(),
             on_confirm:move |_| {
